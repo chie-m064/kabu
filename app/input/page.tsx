@@ -1,8 +1,22 @@
 'use client'
 
-import { useEffect, useState, Suspense } from 'react'
+import { useEffect, useState, Suspense, useRef } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { extractFinancialData, ExtractedData } from '@/lib/parser'
+
+async function extractTextFromPdf(file: File): Promise<string> {
+  const pdfjsLib = await import('pdfjs-dist')
+  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`
+  const arrayBuffer = await file.arrayBuffer()
+  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise
+  let text = ''
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i)
+    const content = await page.getTextContent()
+    text += content.items.map((item) => ('str' in item ? item.str : '')).join(' ') + '\n'
+  }
+  return text
+}
 
 type NumericFields = {
   revenue: string; cost_of_sales: string; gross_profit: string; sga_expenses: string
@@ -19,7 +33,7 @@ const FIELD_LABELS: Record<keyof NumericFields, string> = {
   sga_expenses: '販売費及び一般管理費', operating_income: '営業利益',
   ordinary_income: '経常利益', net_income: '当期純利益',
   personnel_expenses: '人件費', advertising_expenses: '広告宣伝費',
-  rent_expenses: '賃借料', depreciation: '減価償却費', other_sga: 'その他販管費',
+  rent_expenses: '賃借料', depreciation: '減価償協費', other_sga: 'その他販管費',
   total_assets: '総資産', equity: '自己資本', interest_bearing_debt: '有利子負債',
   inventory: '棚卸資産', operating_cf: '営業CF', investing_cf: '投資CF',
   financing_cf: '財務CF', eps: 'EPS（円）', shares_outstanding: '発行済株式数（千株）',
@@ -41,12 +55,15 @@ function InputPageContent() {
   const searchParams = useSearchParams()
   const router = useRouter()
   const prefillCompanyId = searchParams.get('company_id')
+
   const [companyCode, setCompanyCode] = useState('')
   const [companyName, setCompanyName] = useState('')
   const [industry, setIndustry] = useState('')
   const [period, setPeriod] = useState('')
   const [periodEndDate, setPeriodEndDate] = useState('')
   const [rawText, setRawText] = useState('')
+  const [pdfLoading, setPdfLoading] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const [fields, setFields] = useState<NumericFields>(emptyFields())
   const [extracted, setExtracted] = useState<Set<string>>(new Set())
   const [saving, setSaving] = useState(false)
@@ -61,6 +78,20 @@ function InputPageContent() {
       })
     }
   }, [prefillCompanyId])
+
+  async function handlePdfUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setPdfLoading(true)
+    try {
+      const text = await extractTextFromPdf(file)
+      setRawText(text)
+    } catch {
+      alert('PDFの読み込みに失敗しました')
+    } finally {
+      setPdfLoading(false)
+    }
+  }
 
   function handleExtract() {
     if (!rawText.trim()) return
@@ -97,7 +128,10 @@ function InputPageContent() {
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-8">
-      <h1 className="text-2xl font-bold mb-6 text-white">{existingCompany ? `${existingCompany.name} — 決算期追加` : '決算データ入力'}</h1>
+      <h1 className="text-2xl font-bold mb-6 text-white">
+        {existingCompany ? `${existingCompany.name} — 決算期追加` : '決算データ入力'}
+      </h1>
+
       {!existingCompany && (
         <div className="bg-slate-800 border border-slate-700 rounded-xl p-5 mb-6">
           <h2 className="font-semibold text-slate-200 mb-4">銘柄情報</h2>
@@ -108,6 +142,7 @@ function InputPageContent() {
           </div>
         </div>
       )}
+
       <div className="bg-slate-800 border border-slate-700 rounded-xl p-5 mb-6">
         <h2 className="font-semibold text-slate-200 mb-4">決算期情報</h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -115,13 +150,32 @@ function InputPageContent() {
           <div><label className="block text-xs text-slate-400 mb-1">期末日（ソート用）</label><input type="date" value={periodEndDate} onChange={e => setPeriodEndDate(e.target.value)} className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-white focus:border-blue-500 outline-none" /></div>
         </div>
       </div>
+
       <div className="bg-slate-800 border border-slate-700 rounded-xl p-5 mb-6">
         <h2 className="font-semibold text-slate-200 mb-2">決算短信テキスト貼り付け</h2>
-        <p className="text-xs text-slate-400 mb-3">決算短信のテキストを貼り付けて「自動抽出」ボタンを押すと、財務数値を自動で抽出します。</p>
-        <textarea value={rawText} onChange={e => setRawText(e.target.value)} rows={15} className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 text-sm font-mono focus:border-blue-500 outline-none resize-y" placeholder="ここに決算短信のテキストを貼り付けてください..." />
+        <p className="text-xs text-slate-400 mb-3">PDFをアップロードするか、テキストを貼り付けて「自動抽出」ボタンを押すと、財務数値を自動で抽出します。</p>
+        <div className="mb-3">
+          <input ref={fileInputRef} type="file" accept=".pdf" onChange={handlePdfUpload} className="hidden" />
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={pdfLoading}
+            className="bg-slate-600 hover:bg-slate-500 disabled:opacity-50 text-white px-5 py-2 rounded-lg text-sm font-medium transition-colors"
+          >
+            {pdfLoading ? '読み込み中...' : '📄 PDFをアップロード'}
+          </button>
+          {rawText && <span className="ml-3 text-xs text-emerald-400">テキスト抽出済み</span>}
+        </div>
+        <textarea
+          value={rawText}
+          onChange={e => setRawText(e.target.value)}
+          rows={15}
+          className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 text-sm font-mono focus:border-blue-500 outline-none resize-y"
+          placeholder="ここに決算短信のテキストを貼り付けてください..."
+        />
         <button onClick={handleExtract} className="mt-3 bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-2 rounded-lg text-sm font-medium transition-colors">🔍 自動抽出</button>
         {extracted.size > 0 && <p className="text-xs text-emerald-400 mt-2">{extracted.size}項目を自動抽出しました（緑色の項目）</p>}
       </div>
+
       {FIELD_GROUPS.map(group => (
         <div key={group.label} className="bg-slate-800 border border-slate-700 rounded-xl p-5 mb-4">
           <h2 className="font-semibold text-slate-200 mb-4">{group.label}</h2>
@@ -135,8 +189,10 @@ function InputPageContent() {
           </div>
         </div>
       ))}
+
       {error && <p className="text-red-400 text-sm mb-4 bg-red-900/30 rounded-lg px-4 py-3">{error}</p>}
       {success && <p className="text-emerald-400 text-sm mb-4 bg-emerald-900/30 rounded-lg px-4 py-3">保存しました！詳細画面に移動します...</p>}
+
       <div className="flex gap-3">
         <button onClick={handleSave} disabled={saving || success} className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-8 py-3 rounded-lg font-medium transition-colors">{saving ? '保存中...' : '💾 保存'}</button>
         <button onClick={() => router.back()} className="bg-slate-700 hover:bg-slate-600 text-white px-6 py-3 rounded-lg transition-colors">キャンセル</button>
