@@ -1,8 +1,22 @@
 'use client'
 
-import { useEffect, useState, Suspense } from 'react'
+import { useEffect, useState, Suspense, useRef } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { extractFinancialData, ExtractedData } from '@/lib/parser'
+
+async function extractTextFromPdf(file: File): Promise<string> {
+  const pdfjsLib = await import('pdfjs-dist')
+  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`
+  const arrayBuffer = await file.arrayBuffer()
+  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise
+  let text = ''
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i)
+    const content = await page.getTextContent()
+    text += content.items.map((item) => ('str' in item ? item.str : '')).join(' ') + '\n'
+  }
+  return text
+}
 
 type NumericFields = {
   revenue: string; cost_of_sales: string; gross_profit: string; sga_expenses: string
@@ -61,6 +75,8 @@ function InputPageContent() {
   const [period, setPeriod] = useState('')
   const [periodEndDate, setPeriodEndDate] = useState('')
   const [rawText, setRawText] = useState('')
+  const [pdfLoading, setPdfLoading] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
   const [fields, setFields] = useState<NumericFields>(emptyFields())
   const [extracted, setExtracted] = useState<Set<string>>(new Set())
   const [saving, setSaving] = useState(false)
@@ -80,6 +96,20 @@ function InputPageContent() {
       })
     }
   }, [prefillCompanyId])
+
+  async function handlePdfUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setPdfLoading(true)
+    try {
+      const text = await extractTextFromPdf(file)
+      setRawText(text)
+    } catch {
+      alert('PDFの読み込みに失敗しました')
+    } finally {
+      setPdfLoading(false)
+    }
+  }
 
   function handleExtract() {
     if (!rawText.trim()) return
@@ -198,7 +228,18 @@ function InputPageContent() {
       {/* Text paste and extract */}
       <div className="bg-slate-800 border border-slate-700 rounded-xl p-5 mb-6">
         <h2 className="font-semibold text-slate-200 mb-2">決算短信テキスト貼り付け</h2>
-        <p className="text-xs text-slate-400 mb-3">決算短信のテキストを貼り付けて「自動抽出」ボタンを押すと、財務数値を自動で抽出します。</p>
+        <p className="text-xs text-slate-400 mb-3">PDFをアップロードするか、テキストを貼り付けて「自動抽出」ボタンを押すと、財務数値を自動で抽出します。</p>
+        <div className="mb-3">
+          <input ref={fileInputRef} type="file" accept=".pdf" onChange={handlePdfUpload} className="hidden" />
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={pdfLoading}
+            className="bg-slate-600 hover:bg-slate-500 disabled:opacity-50 text-white px-5 py-2 rounded-lg text-sm font-medium transition-colors"
+          >
+            {pdfLoading ? '読み込み中...' : '📄 PDFをアップロード'}
+          </button>
+          {rawText && <span className="ml-3 text-xs text-emerald-400">テキスト抽出済み</span>}
+        </div>
         <textarea
           value={rawText}
           onChange={e => setRawText(e.target.value)}
